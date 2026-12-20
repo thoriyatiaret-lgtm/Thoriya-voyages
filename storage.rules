@@ -1,0 +1,192 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // =========================================================
+    // Core Identity & Authorization Helpers
+    // =========================================================
+    // NOTE: This project uses the NAMED Firestore database
+    // "ai-studio-ef3c68c1-31f0-443c-beb6-389d3e4e7c72".
+    // Firebase Storage Security Rules can ONLY call firestore.get()
+    // on the "(default)" database, NOT on a named database.
+    // Staff authorization therefore uses:
+    //   1. Verified bootstrap admin email (thoriyatiaret@gmail.com)
+    //   2. Verified Firebase Auth custom claim: token.role in ['admin', 'employee']
+    // =========================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerified() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'thoriyatiaret@gmail.com';
+    }
+
+    function hasStaffClaim() {
+      return isVerified() &&
+        'role' in request.auth.token &&
+        request.auth.token.role in ['admin', 'employee'];
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() ||
+        (isVerified() && 'role' in request.auth.token && request.auth.token.role == 'admin');
+    }
+
+    function isStaff() {
+      return isAdmin() || hasStaffClaim();
+    }
+
+    function isValidOwnerId(userId) {
+      return userId is string &&
+        userId.size() >= 1 &&
+        userId.size() <= 128 &&
+        userId.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && isValidOwnerId(userId) && request.auth.uid == userId;
+    }
+
+    // =========================================================
+    // File Type & Size Validators
+    // Matches client limits in src/lib/activity.ts:
+    //   - Images / PDFs: max 5 MB (5 * 1024 * 1024 bytes)
+    //   - Experience videos: max 35 MB (35 * 1024 * 1024 bytes)
+    // Note: matches() uses RE2 full-string matching in rules v2.
+    // =========================================================
+
+    function hasValidResource() {
+      return request.resource != null &&
+        request.resource.contentType is string &&
+        request.resource.size is int &&
+        request.resource.size > 0;
+    }
+
+    function isImage() {
+      return hasValidResource() &&
+        request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+
+    function isImageOrPdf() {
+      return hasValidResource() &&
+        request.resource.contentType.matches('image/(jpeg|png|webp)|application/pdf');
+    }
+
+    function isVideo() {
+      return hasValidResource() &&
+        request.resource.contentType.matches('video/(mp4|webm|quicktime)');
+    }
+
+    function isWithinDocLimit() {
+      return request.resource.size <= 5 * 1024 * 1024;
+    }
+
+    function isWithinVideoLimit() {
+      return request.resource.size <= 35 * 1024 * 1024;
+    }
+
+    function isExperienceMedia() {
+      return (isImage() && isWithinDocLimit()) ||
+        (isVideo() && isWithinVideoLimit());
+    }
+
+    // =========================================================
+    // 1. Public Offer Media (OffersView.tsx -> public_offers/)
+    //    Public single-file get (no folder listing); staff-only writes
+    //    (images <= 5 MB).
+    // =========================================================
+    match /public_offers/{allPaths=**} {
+      allow get: if true;
+      allow list: if isStaff();
+      allow create, update: if isStaff() && isImage() && isWithinDocLimit();
+      allow delete: if isStaff();
+    }
+
+    // =========================================================
+    // 2. Traveler Experiences (ExperiencesReviewsView.tsx)
+    //    Non-overlapping single-segment matches:
+    //      - /experiences/{fileName}: images <= 5 MB OR videos <= 35 MB
+    //      - /experiences/covers/{fileName}: images <= 5 MB only
+    //    Public single-file get; no public folder listing.
+    // =========================================================
+    match /experiences/{fileName} {
+      allow get: if true;
+      allow list: if isStaff();
+      allow create, update: if isStaff() && isExperienceMedia();
+      allow delete: if isStaff();
+    }
+
+    match /experiences/covers/{fileName} {
+      allow get: if true;
+      allow list: if isStaff();
+      allow create, update: if isStaff() && isImage() && isWithinDocLimit();
+      allow delete: if isStaff();
+    }
+
+    // =========================================================
+    // 3. Customer Review Photos (ReviewSubmissionView.tsx -> reviews/)
+    //    Public single-file get ONLY (no folder listing; prevents scraping
+    //    pending/rejected review photos).
+    //    Unauthenticated direct Storage create is CLOSED to prevent public
+    //    upload abuse because Storage rules cannot validate reviewTokens in
+    //    the named Firestore database. To support customer photo uploads on
+    //    tokenized ?review=<tokenId> links, upload via a trusted backend
+    //    endpoint (Firebase Admin SDK) that validates the unused reviewToken.
+    // =========================================================
+    match /reviews/{fileName} {
+      allow get: if true;
+      allow list: if isStaff();
+      allow create, update: if isStaff() && isImage() && isWithinDocLimit();
+      allow delete: if isStaff();
+    }
+
+    // =========================================================
+    // 4. Customer Passport & Identity Documents (CustomerPortal.tsx -> passports/{uid}/)
+    //    Strict owner + authorized staff single-file get; staff-only list.
+    //    Immutable after customer upload (staff may update/delete).
+    // =========================================================
+    match /passports/{userId}/{allPaths=**} {
+      allow get: if isOwner(userId) || isStaff();
+      allow list: if isStaff();
+      allow create: if (isOwner(userId) || isStaff()) && isImageOrPdf() && isWithinDocLimit();
+      allow update, delete: if isStaff();
+    }
+
+    // =========================================================
+    // 5. Private Customer Files (reserved path -> customers/{userId}/)
+    //    Strict owner + authorized staff single-file get; staff-only list.
+    // =========================================================
+    match /customers/{userId}/{allPaths=**} {
+      allow get: if isOwner(userId) || isStaff();
+      allow list: if isStaff();
+      allow create: if (isOwner(userId) || isStaff()) && isImageOrPdf() && isWithinDocLimit();
+      allow update, delete: if isStaff();
+    }
+
+    // =========================================================
+    // 6. Payment Receipts (CustomerPortal.tsx -> receipts/{uid}/)
+    //    Strict owner + authorized staff single-file get; staff-only list.
+    //    Immutable after customer upload to protect payment evidence.
+    // =========================================================
+    match /receipts/{userId}/{allPaths=**} {
+      allow get: if isOwner(userId) || isStaff();
+      allow list: if isStaff();
+      allow create: if (isOwner(userId) || isStaff()) && isImageOrPdf() && isWithinDocLimit();
+      allow update, delete: if isStaff();
+    }
+
+    // =========================================================
+    // Global Safety Net — Default Deny
+    // =========================================================
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

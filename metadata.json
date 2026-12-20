@@ -1,0 +1,6 @@
+{
+  "name": "THORIYA VOYAGES",
+  "description": "منصة متكاملة لإدارة وكالة ثريا للأسفار والسياحة — Plateforme complète de gestion d'agence de voyages (Omra & Hajj, voyages internationaux et nationaux, billetterie, portail client, caisse centrale et paiements CCP/BaridiMob).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
